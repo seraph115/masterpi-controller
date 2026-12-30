@@ -1,0 +1,245 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>MasterPi Controller // 网页版小车操控台</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Telemetry & Safety Bar -->
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-badge">MP5</div>
+        <div>
+          <h1>MasterPi Cockpit</h1>
+          <div class="brand-sub">Raspberry Pi 5 · Mecanum + 5-DOF Arm</div>
+        </div>
+      </div>
+
+      <div class="host-bar">
+        <span id="connDot" class="status-dot offline"></span>
+        <span id="connText" class="conn-text">连接中...</span>
+        <span id="latencyBadge" class="mono-pill">-- ms</span>
+        <form id="hostForm" class="host-form">
+          <input id="hostInput" type="text" value="raspberrypi.local" placeholder="主机名或 IP" aria-label="MasterPi Host" />
+          <button type="submit" class="btn btn-subtle">连接</button>
+        </form>
+      </div>
+
+      <div class="telemetry-bar">
+        <div id="batteryPill" class="metric-pill" title="2S 锂电池电压（≤7.2V 欠压告警）">
+          <span class="metric-label">电量</span>
+          <span id="batteryValue" class="metric-val mono">-- V</span>
+          <span class="battery-track"><span id="batteryFill" class="battery-fill"></span></span>
+        </div>
+
+        <div id="sonarPill" class="metric-pill" title="车头双探头超声波测距">
+          <span class="metric-label">超声</span>
+          <span id="sonarValue" class="metric-val mono">-- cm</span>
+        </div>
+
+        <button id="estopBtn" class="btn btn-estop" type="button" title="快捷键 Space：立即停止全部电机">
+          <span class="estop-icon">■</span> 急停 <kbd>Space</kbd>
+        </button>
+      </div>
+    </header>
+
+    <!-- Main Cockpit Workspace -->
+    <main class="cockpit-grid">
+      <!-- Left Column: Live Camera + Omnidirectional Drive -->
+      <section class="col-primary">
+        <!-- Camera Card -->
+        <article class="card camera-card">
+          <div class="card-header">
+            <div class="card-title">
+              <span class="live-chip" id="streamBadge">FPV 实时图传</span>
+              <span class="card-meta mono" id="motorDutyReadout">M1:0 M2:0 M3:0 M4:0</span>
+            </div>
+            <div class="card-actions">
+              <button id="crosshairBtn" class="btn btn-subtle btn-sm active" type="button">准星</button>
+              <button id="snapshotBtn" class="btn btn-subtle btn-sm" type="button">抓拍</button>
+              <button id="reconnectVideoBtn" class="btn btn-subtle btn-sm" type="button">重连画面</button>
+            </div>
+          </div>
+
+          <div class="video-stage">
+            <img id="videoStream" src="/api/video/stream" alt="MasterPi Live Camera" />
+            <div id="videoPlaceholder" class="video-placeholder hidden">
+              <div class="placeholder-title">等待图传信号</div>
+              <div class="placeholder-sub">请确认 MasterPi 已开机且 8080 图传端口在线</div>
+            </div>
+            <div id="hudCrosshair" class="hud-crosshair">
+              <div class="reticle-ring"></div>
+              <div class="reticle-h"></div>
+              <div class="reticle-v"></div>
+            </div>
+            <div class="hud-bottom">
+              <span class="hud-tag mono" id="hudVector">VX: 0.00  VY: 0.00  ω: 0.00</span>
+              <span class="hud-tag mono" id="hudSonar">DIST: -- cm</span>
+            </div>
+          </div>
+        </article>
+
+        <!-- Mecanum Drive Card -->
+        <article class="card drive-card">
+          <div class="card-header">
+            <div class="card-title">
+              <h2>全向麦轮底盘控制</h2>
+              <span class="card-meta">360° 平移 + 原地旋转 · 松手即停</span>
+            </div>
+            <span class="kbd-hint">
+              <kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> 平移 ·
+              <kbd>Q</kbd><kbd>E</kbd> 旋转 ·
+              <kbd>Space</kbd> 急停
+            </span>
+          </div>
+
+          <div class="drive-body">
+            <!-- Virtual Joystick -->
+            <div class="joystick-zone">
+              <div id="joystickBase" class="joystick-base" role="application" aria-label="360度虚拟摇杆">
+                <div class="joystick-ring"></div>
+                <div class="joystick-axis-h"></div>
+                <div class="joystick-axis-v"></div>
+                <span class="joy-dir joy-n">前</span>
+                <span class="joy-dir joy-s">后</span>
+                <span class="joy-dir joy-w">左</span>
+                <span class="joy-dir joy-e">右</span>
+                <div id="joystickKnob" class="joystick-knob"></div>
+              </div>
+              <div class="zone-caption">拖拽摇杆全向移动（支持触屏）</div>
+            </div>
+
+            <!-- Tactile Direction + Spin Pad -->
+            <div class="dpad-zone">
+              <div class="dpad-grid">
+                <button class="pad-btn" data-vx="-0.75" data-vy="0.75" data-omega="0" title="左前斜行">↖</button>
+                <button class="pad-btn primary-dir" data-key="w" data-vx="0" data-vy="1" data-omega="0" title="前进 (W)">↑<span>W</span></button>
+                <button class="pad-btn" data-vx="0.75" data-vy="0.75" data-omega="0" title="右前斜行">↗</button>
+
+                <button class="pad-btn primary-dir" data-key="a" data-vx="-1" data-vy="0" data-omega="0" title="左横移 (A)">←<span>A</span></button>
+                <button id="padStopBtn" class="pad-btn pad-stop" type="button" title="停止">STOP</button>
+                <button class="pad-btn primary-dir" data-key="d" data-vx="1" data-vy="0" data-omega="0" title="右横移 (D)">→<span>D</span></button>
+
+                <button class="pad-btn" data-vx="-0.75" data-vy="-0.75" data-omega="0" title="左后斜行">↙</button>
+                <button class="pad-btn primary-dir" data-key="s" data-vx="0" data-vy="-1" data-omega="0" title="后退 (S)">↓<span>S</span></button>
+                <button class="pad-btn" data-vx="0.75" data-vy="-0.75" data-omega="0" title="右后斜行">↘</button>
+              </div>
+
+              <div class="spin-row">
+                <button class="pad-btn spin-btn" data-key="q" data-vx="0" data-vy="0" data-omega="1" title="逆时针左旋 (Q)">↺ 左旋 <span>Q</span></button>
+                <button class="pad-btn spin-btn" data-key="e" data-vx="0" data-vy="0" data-omega="-1" title="顺时针右旋 (E)">↻ 右旋 <span>E</span></button>
+              </div>
+            </div>
+          </div>
+
+          <div class="drive-sliders">
+            <label class="slider-inline">
+              <span>移动速度</span>
+              <input id="speedSlider" type="range" min="25" max="95" step="5" value="55" />
+              <strong id="speedValue" class="mono">55%</strong>
+            </label>
+            <label class="slider-inline">
+              <span>旋转速率</span>
+              <input id="spinSlider" type="range" min="25" max="90" step="5" value="50" />
+              <strong id="spinValue" class="mono">50%</strong>
+            </label>
+          </div>
+        </article>
+      </section>
+
+      <!-- Right Column: 5-DOF Arm + RGB + Activity Log -->
+      <section class="col-secondary">
+        <!-- 5-DOF Robotic Arm Card -->
+        <article class="card arm-card">
+          <div class="card-header">
+            <div class="card-title">
+              <h2>5 自由度机械臂</h2>
+              <span class="card-meta">已自动叠加 Deviation.yaml 舵机偏差</span>
+            </div>
+            <label class="duration-box" title="舵机平滑运动耗时">
+              <span>耗时</span>
+              <input id="durationInput" type="number" min="150" max="2000" step="50" value="450" />
+              <span>ms</span>
+            </label>
+          </div>
+
+          <!-- Preset Poses -->
+          <div class="preset-grid" id="presetGrid">
+            <button class="preset-btn" data-preset="home" type="button">
+              <strong>巡航归位</strong>
+              <span>默认观察位</span>
+            </button>
+            <button class="preset-btn" data-preset="forward" type="button">
+              <strong>前视观察</strong>
+              <span>水平前探</span>
+            </button>
+            <button class="preset-btn" data-preset="pick" type="button">
+              <strong>低位准备</strong>
+              <span>接近桌面</span>
+            </button>
+            <button class="preset-btn" data-preset="tuck" type="button">
+              <strong>收纳待机</strong>
+              <span>紧凑折叠</span>
+            </button>
+          </div>
+
+          <!-- Quick Gripper -->
+          <div class="gripper-bar">
+            <span class="gripper-label">夹爪快捷</span>
+            <div class="gripper-actions">
+              <button class="btn btn-subtle btn-sm" data-gripper="45" type="button">张开</button>
+              <button class="btn btn-subtle btn-sm" data-gripper="0" type="button">半开</button>
+              <button class="btn btn-subtle btn-sm" data-gripper="-55" type="button">闭合夹紧</button>
+            </div>
+          </div>
+
+          <!-- 5 Joint Sliders -->
+          <div id="servoList" class="servo-list"></div>
+        </article>
+
+        <!-- Ultrasonic RGB Card -->
+        <article class="card rgb-card">
+          <div class="card-header">
+            <div class="card-title">
+              <h2>超声波 RGB 氛围灯</h2>
+            </div>
+            <button id="symphonyBtn" class="btn btn-accent btn-sm" type="button">幻彩呼吸</button>
+          </div>
+          <div class="rgb-controls">
+            <div class="swatch-row">
+              <button class="swatch" data-rgb="0,0,0" style="--c:#1e293b" title="关闭">关</button>
+              <button class="swatch" data-rgb="0,220,255" style="--c:#22d3ee" title="青蓝"></button>
+              <button class="swatch" data-rgb="255,40,40" style="--c:#ef4444" title="红色"></button>
+              <button class="swatch" data-rgb="34,220,94" style="--c:#22c55e" title="绿色"></button>
+              <button class="swatch" data-rgb="59,130,246" style="--c:#3b82f6" title="蓝色"></button>
+              <button class="swatch" data-rgb="245,158,11" style="--c:#f59e0b" title="琥珀"></button>
+              <button class="swatch" data-rgb="168,85,247" style="--c:#a855f7" title="紫色"></button>
+              <button class="swatch" data-rgb="255,255,255" style="--c:#f8fafc" title="白色"></button>
+            </div>
+            <div class="custom-color">
+              <input id="rgbPicker" type="color" value="#22d3ee" aria-label="自定义 RGB 颜色" />
+              <button id="applyRgbBtn" class="btn btn-subtle btn-sm" type="button">应用颜色</button>
+            </div>
+          </div>
+        </article>
+
+        <!-- Activity Log Card -->
+        <article class="card log-card">
+          <div class="card-header">
+            <div class="card-title">
+              <h2>指令日志</h2>
+            </div>
+            <button id="clearLogBtn" class="btn btn-subtle btn-sm" type="button">清空</button>
+          </div>
+          <div id="logFeed" class="log-feed mono"></div>
+        </article>
+      </section>
+    </main>
+  </div>
+
+  <script src="/static/app.js" type="module"></script>
+</body>
+</html>
