@@ -14,6 +14,20 @@ const state = {
   driveInFlight: false,
   wasMoving: false,
   servoThrottleTimers: new Map(),
+  video: {
+    ws: null,
+    reconnectTimer: null,
+    decoding: false,
+    pendingBlob: null,
+    rotation: 0,
+    mirror: false,
+    hasFrame: false,
+    frameTimes: [],
+    recorder: null,
+    recChunks: [],
+    recTimer: null,
+    recStartTs: 0,
+  },
 };
 
 const els = {
@@ -28,12 +42,26 @@ const els = {
   sonarPill: document.getElementById("sonarPill"),
   sonarValue: document.getElementById("sonarValue"),
   estopBtn: document.getElementById("estopBtn"),
-  videoStream: document.getElementById("videoStream"),
+  streamBadge: document.getElementById("streamBadge"),
+  videoMetrics: document.getElementById("videoMetrics"),
+  videoStage: document.getElementById("videoStage"),
+  videoCanvas: document.getElementById("videoCanvas"),
   videoPlaceholder: document.getElementById("videoPlaceholder"),
+  placeholderTitle: document.getElementById("placeholderTitle"),
+  placeholderSub: document.getElementById("placeholderSub"),
+  hudResolution: document.getElementById("hudResolution"),
+  hudRecBadge: document.getElementById("hudRecBadge"),
+  rotateBtn: document.getElementById("rotateBtn"),
+  mirrorBtn: document.getElementById("mirrorBtn"),
   crosshairBtn: document.getElementById("crosshairBtn"),
   hudCrosshair: document.getElementById("hudCrosshair"),
   snapshotBtn: document.getElementById("snapshotBtn"),
+  recordBtn: document.getElementById("recordBtn"),
+  fullscreenBtn: document.getElementById("fullscreenBtn"),
   reconnectVideoBtn: document.getElementById("reconnectVideoBtn"),
+  galleryWrap: document.getElementById("galleryWrap"),
+  snapshotGallery: document.getElementById("snapshotGallery"),
+  clearGalleryBtn: document.getElementById("clearGalleryBtn"),
   motorDutyReadout: document.getElementById("motorDutyReadout"),
   hudVector: document.getElementById("hudVector"),
   hudSonar: document.getElementById("hudSonar"),
@@ -461,37 +489,267 @@ els.applyRgbBtn.addEventListener("click", () => {
 
 els.symphonyBtn.addEventListener("click", () => sendRgb("symphony"));
 
-/* ==================== Camera Controls ==================== */
+/* ==================== Live WebSocket Canvas Video ==================== */
 
-function reconnectVideo() {
-  els.videoPlaceholder.classList.add("hidden");
-  els.videoStream.src = `/api/video/stream?t=${Date.now()}`;
-  addLog("正在重新连接摄像头图传...", "info");
+const videoCtx = els.videoCanvas.getContext("2d");
+
+function drawBitmapToCanvas(bitmap) {
+  const rot = state.video.rotation;
+  const swap = rot === 90 || rot === 270;
+  const targetW = swap ? bitmap.height : bitmap.width;
+  const targetH = swap ? bitmap.width : bitmap.height;
+
+  if (els.videoCanvas.width !== targetW || els.videoCanvas.height !== targetH) {
+    els.videoCanvas.width = targetW;
+    els.videoCanvas.height = targetH;
+  }
+
+  videoCtx.save();
+  videoCtx.clearRect(0, 0, targetW, targetH);
+  videoCtx.translate(targetW / 2, targetH / 2);
+  if (state.video.mirror) {
+    videoCtx.scale(-1, 1);
+  }
+  if (rot !== 0) {
+    videoCtx.rotate((rot * Math.PI) / 180);
+  }
+  videoCtx.drawImage(bitmap, -bitmap.width / 2, -bitmap.height / 2);
+  videoCtx.restore();
+  els.hudResolution.textContent = `RES: ${bitmap.width}×${bitmap.height}${rot ? ` · ${rot}°` : ""}${state.video.mirror ? " · 镜像" : ""}`;
 }
 
-els.videoStream.addEventListener("error", () => {
+async function processVideoBlob(blob) {
+  if (state.video.decoding) {
+    // Drop intermediate frame to always keep latency minimal
+    state.video.pendingBlob = blob;
+    return;
+  }
+  state.video.decoding = true;
+  let current = blob;
+  while (current) {
+    try {
+      const bitmap = await createImageBitmap(current);
+      drawBitmapToCanvas(bitmap);
+      bitmap.close();
+      if (!state.video.hasFrame) {
+        state.video.hasFrame = true;
+        els.videoPlaceholder.classList.add("hidden");
+      }
+      const now = performance.now();
+      state.video.frameTimes.push(now);
+      while (state.video.frameTimes.length > 0 && now - state.video.frameTimes[0] > 2000) {
+        state.video.frameTimes.shift();
+      }
+    } catch {
+      // Ignore corrupt partial frame
+    }
+    current = state.video.pendingBlob;
+    state.video.pendingBlob = null;
+  }
+  state.video.decoding = false;
+}
+
+function connectVideoWebSocket() {
+  if (state.video.reconnectTimer) {
+    clearTimeout(state.video.reconnectTimer);
+    state.video.reconnectTimer = null;
+  }
+  if (state.video.ws) {
+    try {
+      state.video.ws.onclose = null;
+      state.video.ws.close();
+    } catch {
+      // ignore
+    }
+  }
+
+  const proto = location.protocol === "https:" ? "wss" : "ws";
+  const ws = new WebSocket(`${proto}://${location.host}/ws/video`);
+  ws.binaryType = "blob";
+  state.video.ws = ws;
+
+  ws.onopen = () => {
+    els.streamBadge.className = "live-chip connecting";
+    els.streamBadge.textContent = "● 等待画面...";
+  };
+
+  ws.onmessage = (event) => {
+    if (event.data instanceof Blob) {
+      processVideoBlob(event.data);
+    }
+  };
+
+  ws.onerror = () => {
+    ws.close();
+  };
+
+  ws.onclose = () => {
+    els.streamBadge.className = "live-chip offline";
+    els.streamBadge.textContent = "● 通道断开，重连中";
+    state.video.reconnectTimer = setTimeout(connectVideoWebSocket, 1500);
+  };
+}
+
+async function reconnectVideo() {
+  state.video.hasFrame = false;
   els.videoPlaceholder.classList.remove("hidden");
-});
-els.videoStream.addEventListener("load", () => {
-  els.videoPlaceholder.classList.add("hidden");
-});
+  els.placeholderTitle.textContent = "正在重连实时图传...";
+  try {
+    await apiPost("/api/video/reconnect");
+  } catch {
+    // ignore
+  }
+  connectVideoWebSocket();
+  addLog("已触发图传重连", "info");
+}
 
 els.reconnectVideoBtn.addEventListener("click", reconnectVideo);
+
+els.rotateBtn.addEventListener("click", () => {
+  state.video.rotation = (state.video.rotation + 90) % 360;
+  els.rotateBtn.textContent = `旋转 ${state.video.rotation}°`;
+  els.rotateBtn.classList.toggle("active", state.video.rotation !== 0);
+});
+
+els.mirrorBtn.addEventListener("click", () => {
+  state.video.mirror = !state.video.mirror;
+  els.mirrorBtn.classList.toggle("active", state.video.mirror);
+});
 
 els.crosshairBtn.addEventListener("click", () => {
   const active = els.crosshairBtn.classList.toggle("active");
   els.hudCrosshair.classList.toggle("hidden", !active);
 });
 
-els.snapshotBtn.addEventListener("click", () => {
-  const a = document.createElement("a");
-  a.href = `/api/video/snapshot?t=${Date.now()}`;
-  a.download = `masterpi-${new Date().toISOString().replace(/[:.]/g, "-")}.jpg`;
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  addLog("已触发抓拍下载", "ok");
+els.fullscreenBtn.addEventListener("click", async () => {
+  try {
+    if (document.fullscreenElement) {
+      await document.exitFullscreen();
+    } else {
+      await els.videoStage.requestFullscreen();
+    }
+  } catch (err) {
+    addLog(`全屏切换失败: ${err.message}`, "warn");
+  }
 });
+
+function addSnapshotToGallery(dataUrl, filename) {
+  els.galleryWrap.classList.remove("hidden");
+  const item = document.createElement("div");
+  item.className = "snap-item";
+  const ts = new Date().toLocaleTimeString("zh-CN", { hour12: false });
+  item.innerHTML = `<img src="${dataUrl}" alt="Snapshot" /><span>${ts}</span>`;
+  item.addEventListener("click", () => {
+    const a = document.createElement("a");
+    a.href = dataUrl;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+  });
+  els.snapshotGallery.prepend(item);
+  while (els.snapshotGallery.children.length > 12) {
+    els.snapshotGallery.removeChild(els.snapshotGallery.lastChild);
+  }
+}
+
+els.snapshotBtn.addEventListener("click", () => {
+  const filename = `masterpi-${new Date().toISOString().replace(/[:.]/g, "-")}.jpg`;
+  if (state.video.hasFrame) {
+    const dataUrl = els.videoCanvas.toDataURL("image/jpeg", 0.92);
+    addSnapshotToGallery(dataUrl, filename);
+    const a = document.createElement("a");
+    a.href = dataUrl;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    addLog("已抓拍并保存到画廊", "ok");
+  } else {
+    const a = document.createElement("a");
+    a.href = `/api/video/snapshot?t=${Date.now()}`;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    addLog("已触发服务端抓拍下载", "ok");
+  }
+});
+
+els.clearGalleryBtn.addEventListener("click", () => {
+  els.snapshotGallery.innerHTML = "";
+  els.galleryWrap.classList.add("hidden");
+});
+
+function formatDuration(sec) {
+  const m = String(Math.floor(sec / 60)).padStart(2, "0");
+  const s = String(sec % 60).padStart(2, "0");
+  return `${m}:${s}`;
+}
+
+function toggleRecording() {
+  if (state.video.recorder && state.video.recorder.state === "recording") {
+    state.video.recorder.stop();
+    return;
+  }
+  if (!state.video.hasFrame) {
+    addLog("暂无实时画面，无法录屏", "warn");
+    return;
+  }
+  if (typeof MediaRecorder === "undefined" || !els.videoCanvas.captureStream) {
+    addLog("当前浏览器不支持画布录屏", "err");
+    return;
+  }
+
+  const stream = els.videoCanvas.captureStream(20);
+  const mimeCandidates = ["video/webm;codecs=vp9", "video/webm;codecs=vp8", "video/webm"];
+  const mimeType = mimeCandidates.find((m) => MediaRecorder.isTypeSupported(m)) || "";
+
+  try {
+    const recorder = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream);
+    state.video.recChunks = [];
+    state.video.recorder = recorder;
+    state.video.recStartTs = Date.now();
+
+    recorder.ondataavailable = (e) => {
+      if (e.data && e.data.size > 0) state.video.recChunks.push(e.data);
+    };
+
+    recorder.onstop = () => {
+      clearInterval(state.video.recTimer);
+      state.video.recTimer = null;
+      els.recordBtn.classList.remove("btn-recording");
+      els.recordBtn.textContent = "● 录屏";
+      els.hudRecBadge.classList.add("hidden");
+
+      const blob = new Blob(state.video.recChunks, { type: mimeType || "video/webm" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `masterpi-rec-${new Date().toISOString().replace(/[:.]/g, "-")}.webm`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 5000);
+      addLog(`录屏已保存 (${(blob.size / 1024).toFixed(0)} KB)`, "ok");
+    };
+
+    recorder.start(500);
+    els.recordBtn.classList.add("btn-recording");
+    els.recordBtn.textContent = "■ 停止";
+    els.hudRecBadge.classList.remove("hidden");
+    els.hudRecBadge.textContent = "● REC 00:00";
+    state.video.recTimer = setInterval(() => {
+      const sec = Math.floor((Date.now() - state.video.recStartTs) / 1000);
+      els.hudRecBadge.textContent = `● REC ${formatDuration(sec)}`;
+    }, 500);
+    addLog("开始录制 FPV 实时视频", "ok");
+  } catch (err) {
+    addLog(`启动录屏失败: ${err.message}`, "err");
+  }
+}
+
+els.recordBtn.addEventListener("click", toggleRecording);
 
 /* ==================== Host Config & Telemetry ==================== */
 
@@ -543,6 +801,33 @@ async function pollStatus() {
       const d = data.last_drive.duties;
       els.motorDutyReadout.textContent = `M1:${d[0]} M2:${d[1]} M3:${d[2]} M4:${d[3]}`;
     }
+
+    if (data.video) {
+      const v = data.video;
+      const clientFps = state.video.frameTimes.length >= 2
+        ? ((state.video.frameTimes.length - 1) / ((state.video.frameTimes[state.video.frameTimes.length - 1] - state.video.frameTimes[0]) / 1000)).toFixed(1)
+        : v.fps.toFixed(1);
+
+      if (v.status === "live") {
+        els.streamBadge.className = "live-chip";
+        els.streamBadge.textContent = "● LIVE 实时图传";
+        els.videoMetrics.textContent = `${clientFps} FPS · ${v.kbps} KB/s`;
+        if (state.video.hasFrame) {
+          els.videoPlaceholder.classList.add("hidden");
+        }
+      } else if (v.status === "connecting" || v.status === "reconnecting") {
+        els.streamBadge.className = "live-chip connecting";
+        els.streamBadge.textContent = "● 图传重连中...";
+        els.videoMetrics.textContent = "重连中";
+      } else {
+        els.streamBadge.className = "live-chip offline";
+        els.streamBadge.textContent = "● 图传离线";
+        els.videoMetrics.textContent = "0 FPS";
+        els.videoPlaceholder.classList.remove("hidden");
+        els.placeholderTitle.textContent = "等待小车图传信号";
+        els.placeholderSub.textContent = v.error ? `原因: ${v.error}` : "请确认小车在线且 8080 端口正常";
+      }
+    }
   } catch {
     els.connDot.className = "status-dot offline";
     els.connText.textContent = "后端断开";
@@ -565,6 +850,7 @@ async function init() {
     addLog(`初始化元数据失败: ${err.message}`, "err");
   }
 
+  connectVideoWebSocket();
   pollStatus();
   setInterval(pollStatus, 1300);
 }

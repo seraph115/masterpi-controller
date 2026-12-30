@@ -54,21 +54,30 @@
         <article class="card camera-card">
           <div class="card-header">
             <div class="card-title">
-              <span class="live-chip" id="streamBadge">FPV 实时图传</span>
+              <span class="live-chip connecting" id="streamBadge">● 连接图传中...</span>
+              <span class="card-meta mono" id="videoMetrics">-- FPS · -- KB/s</span>
               <span class="card-meta mono" id="motorDutyReadout">M1:0 M2:0 M3:0 M4:0</span>
             </div>
             <div class="card-actions">
+              <button id="rotateBtn" class="btn btn-subtle btn-sm" type="button" title="顺时针旋转画面 90°">旋转 0°</button>
+              <button id="mirrorBtn" class="btn btn-subtle btn-sm" type="button" title="水平镜像翻转">镜像</button>
               <button id="crosshairBtn" class="btn btn-subtle btn-sm active" type="button">准星</button>
               <button id="snapshotBtn" class="btn btn-subtle btn-sm" type="button">抓拍</button>
-              <button id="reconnectVideoBtn" class="btn btn-subtle btn-sm" type="button">重连画面</button>
+              <button id="recordBtn" class="btn btn-subtle btn-sm" type="button" title="录制当前实时画面并下载">● 录屏</button>
+              <button id="fullscreenBtn" class="btn btn-subtle btn-sm" type="button" title="全屏查看 FPV 画面">全屏</button>
+              <button id="reconnectVideoBtn" class="btn btn-subtle btn-sm" type="button">重连</button>
             </div>
           </div>
 
-          <div class="video-stage">
-            <img id="videoStream" src="/api/video/stream" alt="MasterPi Live Camera" />
-            <div id="videoPlaceholder" class="video-placeholder hidden">
-              <div class="placeholder-title">等待图传信号</div>
-              <div class="placeholder-sub">请确认 MasterPi 已开机且 8080 图传端口在线</div>
+          <div id="videoStage" class="video-stage">
+            <canvas id="videoCanvas" width="640" height="480" aria-label="MasterPi Live Camera"></canvas>
+            <div id="videoPlaceholder" class="video-placeholder">
+              <div id="placeholderTitle" class="placeholder-title">正在连接实时图传...</div>
+              <div id="placeholderSub" class="placeholder-sub">WebSocket 低延迟视频通道 · 断线自动重连</div>
+            </div>
+            <div class="hud-top">
+              <span class="hud-tag mono" id="hudResolution">RES: 640×480</span>
+              <span class="hud-tag hud-rec mono hidden" id="hudRecBadge">● REC 00:00</span>
             </div>
             <div id="hudCrosshair" class="hud-crosshair">
               <div class="reticle-ring"></div>
@@ -79,6 +88,14 @@
               <span class="hud-tag mono" id="hudVector">VX: 0.00  VY: 0.00  ω: 0.00</span>
               <span class="hud-tag mono" id="hudSonar">DIST: -- cm</span>
             </div>
+          </div>
+
+          <div id="galleryWrap" class="gallery-wrap hidden">
+            <div class="gallery-header">
+              <span class="card-meta">抓拍画廊（点击缩略图下载）</span>
+              <button id="clearGalleryBtn" class="btn btn-subtle btn-sm" type="button">清空画廊</button>
+            </div>
+            <div id="snapshotGallery" class="snapshot-gallery"></div>
           </div>
         </article>
 

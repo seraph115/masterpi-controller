@@ -5,31 +5,35 @@ from pathlib import Path
 from typing import AsyncGenerator
 
 import httpx
-from fastapi import FastAPI, HTTPException, Response
+from fastapi import FastAPI, HTTPException, Response, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from .config import ARM_PRESETS, SERVO_META, Settings
 from .robot_client import MasterPiClient
+from .video_hub import VideoHub
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 STATIC_DIR = BASE_DIR / "static"
 
 settings = Settings()
 robot = MasterPiClient(settings)
+video_hub = VideoHub(settings.robot_host, settings.mjpg_port)
 
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     await robot.start()
+    await video_hub.start()
     try:
         yield
     finally:
+        await video_hub.close()
         await robot.close()
 
 
-app = FastAPI(title="MasterPi Web Controller", version="0.1.0", lifespan=lifespan)
+app = FastAPI(title="MasterPi Web Controller", version="0.2.0", lifespan=lifespan)
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
 
@@ -83,6 +87,7 @@ async def get_meta() -> dict:
 async def update_config(req: HostConfigRequest) -> dict:
     try:
         new_host = robot.set_host(req.host)
+        video_hub.set_host(new_host)
         return {"ok": True, "host": new_host}
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -90,7 +95,9 @@ async def update_config(req: HostConfigRequest) -> dict:
 
 @app.get("/api/status")
 async def get_status() -> dict:
-    return await robot.get_telemetry()
+    data = await robot.get_telemetry()
+    data["video"] = video_hub.get_stats()
+    return data
 
 
 @app.post("/api/drive")
@@ -137,8 +144,30 @@ async def set_rgb(req: RgbRequest) -> dict:
         raise HTTPException(status_code=502, detail=f"MasterPi RGB control failed: {exc}") from exc
 
 
+@app.get("/api/video/stats")
+async def video_stats() -> dict:
+    return video_hub.get_stats()
+
+
+@app.post("/api/video/reconnect")
+async def video_reconnect() -> dict:
+    video_hub.trigger_reconnect()
+    return {"ok": True, "video": video_hub.get_stats()}
+
+
 @app.get("/api/video/snapshot")
 async def video_snapshot() -> Response:
+    # Prefer zero-latency cached frame from VideoHub when live
+    stats = video_hub.get_stats()
+    if video_hub.latest_frame is not None and stats["age_s"] is not None and stats["age_s"] < 3.0:
+        return Response(
+            content=video_hub.latest_frame,
+            media_type="image/jpeg",
+            headers={
+                "Cache-Control": "no-store, no-cache, must-revalidate",
+                "Content-Disposition": 'inline; filename="masterpi-snapshot.jpg"',
+            },
+        )
     try:
         async with httpx.AsyncClient(timeout=httpx.Timeout(4.0, connect=2.0), trust_env=False) as client:
             resp = await client.get(robot.snapshot_url)
@@ -156,46 +185,14 @@ async def video_snapshot() -> Response:
 
 
 async def _mjpeg_frame_generator() -> AsyncGenerator[bytes, None]:
-    """
-    Proxy MasterPi's :8080 MJPEG stream and re-frame complete JPEG images (SOI..EOI)
-    into strict RFC-compliant multipart/x-mixed-replace frames for all browsers.
-    """
-    buf = bytearray()
-    soi = b"\xff\xd8"
-    eoi = b"\xff\xd9"
-    async with httpx.AsyncClient(timeout=httpx.Timeout(10.0, connect=3.0, read=10.0), trust_env=False) as client:
-        try:
-            async with client.stream("GET", robot.mjpg_url) as upstream:
-                upstream.raise_for_status()
-                async for chunk in upstream.aiter_bytes(chunk_size=16384):
-                    if not chunk:
-                        continue
-                    buf.extend(chunk)
-                    # Cap buffer to avoid runaway memory if stream is malformed
-                    if len(buf) > 2 * 1024 * 1024:
-                        del buf[:-262144]
-
-                    while True:
-                        start = buf.find(soi)
-                        if start == -1:
-                            if len(buf) > 2:
-                                del buf[:-2]
-                            break
-                        end = buf.find(eoi, start + 2)
-                        if end == -1:
-                            if start > 0:
-                                del buf[:start]
-                            break
-                        frame = bytes(buf[start : end + 2])
-                        del buf[: end + 2]
-                        header = (
-                            b"--frame\r\n"
-                            b"Content-Type: image/jpeg\r\n"
-                            + f"Content-Length: {len(frame)}\r\n\r\n".encode("ascii")
-                        )
-                        yield header + frame + b"\r\n"
-        except Exception:
-            return
+    """Broadcast VideoHub frames as standard RFC-compliant MJPEG."""
+    async for _seq, frame in video_hub.subscribe_frames():
+        header = (
+            b"--frame\r\n"
+            b"Content-Type: image/jpeg\r\n"
+            + f"Content-Length: {len(frame)}\r\n\r\n".encode("ascii")
+        )
+        yield header + frame + b"\r\n"
 
 
 @app.get("/api/video/stream")
@@ -209,3 +206,14 @@ async def video_stream() -> StreamingResponse:
             "X-Accel-Buffering": "no",
         },
     )
+
+
+@app.websocket("/ws/video")
+async def ws_video(websocket: WebSocket) -> None:
+    """Low-latency binary JPEG WebSocket stream for <canvas> rendering & recording."""
+    await websocket.accept()
+    try:
+        async for _seq, frame in video_hub.subscribe_frames():
+            await websocket.send_bytes(frame)
+    except (WebSocketDisconnect, RuntimeError):
+        return

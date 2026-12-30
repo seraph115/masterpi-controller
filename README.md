@@ -5,7 +5,10 @@ Connects directly over LAN to MasterPi's built-in `masterpi.service` (**JSON-RPC
 
 ## Features
 
-- **Live First-Person Video**: Proxied & re-framed MJPEG stream (`/api/video/stream`) with HUD overlay, crosshair toggle, and one-click JPEG snapshot (`/api/video/snapshot`).
+- **Low-Latency Live FPV Video (`VideoHub` + WebSocket `<canvas>`)**:
+  - Single shared raw-TCP upstream hub to MasterPi `:8080` with automatic reconnect — multiple browsers/devices view smoothly without stressing Raspberry Pi 5
+  - Binary WebSocket JPEG stream (`/ws/video`) + RFC-compliant MJPEG fallback (`/api/video/stream`)
+  - Live FPS, bitrate (`KB/s`), and resolution HUD; **0°/90°/180°/270° rotation & horizontal mirror**; **fullscreen FPV mode**; **one-click browser video recording (`.webm`)**; and **live snapshot gallery**
 - **360° Omnidirectional Mecanum Drive**:
   - Interactive touch/mouse virtual joystick (full 360° translation + diagonal strafing)
   - Tactile directional + rotate pad (hold to move, instant stop on release)
