@@ -3,6 +3,10 @@
 Web-based robotics cockpit for **Hiwonder MasterPi (Raspberry Pi 5)**.  
 Connects directly over LAN to MasterPi's built-in `masterpi.service` (**JSON-RPC `:9030`** + **MJPEG `:8080`**) — no need to stop the official service or break the mobile app.
 
+## Interface Preview
+
+![MasterPi Web Controller Cockpit](docs/screenshot.png)
+
 ## Features
 
 - **Low-Latency Live FPV Video (`VideoHub` + WebSocket `<canvas>`)**:
