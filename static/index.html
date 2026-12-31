@@ -153,15 +153,15 @@
           </div>
 
           <div class="drive-sliders">
-            <label class="slider-inline">
-              <span>移动速度</span>
-              <input id="speedSlider" type="range" min="25" max="95" step="5" value="55" />
-              <strong id="speedValue" class="mono">55%</strong>
+            <label class="slider-inline" title="默认 35% 低电流软启动，避免满负载起步触发电池保护">
+              <span>移动速度（软启动）</span>
+              <input id="speedSlider" type="range" min="20" max="85" step="5" value="35" />
+              <strong id="speedValue" class="mono">35%</strong>
             </label>
             <label class="slider-inline">
               <span>旋转速率</span>
-              <input id="spinSlider" type="range" min="25" max="90" step="5" value="50" />
-              <strong id="spinValue" class="mono">50%</strong>
+              <input id="spinSlider" type="range" min="20" max="80" step="5" value="35" />
+              <strong id="spinValue" class="mono">35%</strong>
             </label>
           </div>
         </article>

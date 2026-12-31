@@ -26,8 +26,12 @@ class MasterPiClient:
         # Motion & safety watchdog state
         self._is_moving = False
         self._last_drive_ts = 0.0
+        self._current_duties: list[int] = [0, 0, 0, 0]
+        self._target_duties: list[int] = [0, 0, 0, 0]
+        self._drive_lock = asyncio.Lock()
         self._last_drive_cmd = {"vx": 0.0, "vy": 0.0, "omega": 0.0, "duties": [0, 0, 0, 0]}
         self._watchdog_task: asyncio.Task[None] | None = None
+        self._ramp_task: asyncio.Task[None] | None = None
 
         # Cached state
         self.servo_angles: dict[int, float] = {
@@ -55,14 +59,16 @@ class MasterPiClient:
 
     async def start(self) -> None:
         self._watchdog_task = asyncio.create_task(self._watchdog_loop())
+        self._ramp_task = asyncio.create_task(self._ramp_loop())
 
     async def close(self) -> None:
-        if self._watchdog_task:
-            self._watchdog_task.cancel()
-            try:
-                await self._watchdog_task
-            except asyncio.CancelledError:
-                pass
+        for task in (self._watchdog_task, self._ramp_task):
+            if task:
+                task.cancel()
+                try:
+                    await task
+                except asyncio.CancelledError:
+                    pass
         try:
             await self.stop_motors()
         except Exception:
@@ -140,28 +146,93 @@ class MasterPiClient:
         # Apply MasterPi hardware motor polarity: [1: -v1, 2: +v2, 3: -v3, 4: +v4]
         return [-scaled[0], scaled[1], -scaled[2], scaled[3]]
 
-    async def drive(
-        self, vx: float, vy: float, omega: float, speed_scale: float = 60.0
-    ) -> dict[str, Any]:
-        duties = self.compute_mecanum_duties(vx, vy, omega, speed_scale)
-        moving = any(d != 0 for d in duties)
+    async def _send_motor_duties(self, duties: list[int]) -> Any:
         params = [1, duties[0], 2, duties[1], 3, duties[2], 4, duties[3]]
         res = await self.call_rpc("SetBrushMotor", params)
-        self._is_moving = moving
+        self._current_duties = list(duties)
+        self._last_drive_cmd["duties"] = list(duties)
+        return res
+
+    async def drive(
+        self, vx: float, vy: float, omega: float, speed_scale: float = 35.0
+    ) -> dict[str, Any]:
+        target = self.compute_mecanum_duties(vx, vy, omega, speed_scale)
+        moving = any(d != 0 for d in target)
         self._last_drive_ts = time.monotonic()
+        self._target_duties = target
+        self._is_moving = moving
         self._last_drive_cmd = {
             "vx": round(vx, 3),
             "vy": round(vy, 3),
             "omega": round(omega, 3),
-            "duties": duties,
+            "duties": list(self._current_duties),
         }
-        return {"ok": True, "duties": duties, "moving": moving, "rpc": res}
+
+        # Immediate stop if target is zero; otherwise let _ramp_loop step smoothly
+        if not moving:
+            if any(d != 0 for d in self._current_duties):
+                async with self._drive_lock:
+                    await self._send_motor_duties([0, 0, 0, 0])
+            return {"ok": True, "duties": [0, 0, 0, 0], "target_duties": target, "moving": False}
+
+        # If starting from standstill, kick the first gentle step immediately for snappy response
+        if self._current_duties == [0, 0, 0, 0]:
+            first_step = self._compute_next_ramp_step(self._current_duties, target)
+            async with self._drive_lock:
+                await self._send_motor_duties(first_step)
+
+        return {
+            "ok": True,
+            "duties": list(self._current_duties),
+            "target_duties": target,
+            "moving": True,
+        }
 
     async def stop_motors(self) -> dict[str, Any]:
         self._is_moving = False
+        self._target_duties = [0, 0, 0, 0]
         self._last_drive_cmd = {"vx": 0.0, "vy": 0.0, "omega": 0.0, "duties": [0, 0, 0, 0]}
-        res = await self.call_rpc("SetBrushMotor", [1, 0, 2, 0, 3, 0, 4, 0])
+        async with self._drive_lock:
+            res = await self._send_motor_duties([0, 0, 0, 0])
         return {"ok": True, "duties": [0, 0, 0, 0], "moving": False, "rpc": res}
+
+    @staticmethod
+    def _compute_next_ramp_step(current: list[int], target: list[int], max_step: int = 12) -> list[int]:
+        """
+        Soft-start ramp step to limit 4-motor inrush current and avoid 18650 BMS cutoff.
+        If any wheel reverses sign, clamp that wheel to 0 first (dead-time zero-crossing).
+        """
+        next_duties: list[int] = []
+        for cur, tgt in zip(current, target):
+            if cur != 0 and tgt != 0 and (cur > 0) != (tgt > 0):
+                next_duties.append(0)
+            elif abs(tgt - cur) <= max_step:
+                next_duties.append(tgt)
+            else:
+                next_duties.append(cur + (max_step if tgt > cur else -max_step))
+        return next_duties
+
+    async def _ramp_loop(self) -> None:
+        """Smoothly ramp motor duties toward _target_duties without spamming UART when steady."""
+        while True:
+            await asyncio.sleep(0.065)
+            if self._current_duties == self._target_duties:
+                continue
+            step = self._compute_next_ramp_step(self._current_duties, self._target_duties, max_step=12)
+            # Detect zero-crossing reversal pause to avoid double back-EMF current spike
+            reversing = any(
+                cur != 0 and tgt != 0 and (cur > 0) != (tgt > 0)
+                for cur, tgt in zip(self._current_duties, self._target_duties)
+            )
+            try:
+                async with self._drive_lock:
+                    await self._send_motor_duties(step)
+                if reversing:
+                    await asyncio.sleep(0.08)
+            except Exception:
+                self._is_moving = False
+                self._target_duties = [0, 0, 0, 0]
+                self._current_duties = [0, 0, 0, 0]
 
     async def set_servos(
         self, servos: dict[int, float], duration_ms: int = 500
@@ -250,7 +321,8 @@ class MasterPiClient:
             "battery_mv": self._last_battery_mv,
             "battery_v": voltage_v,
             "battery_pct": battery_pct,
-            "battery_low": bool(voltage_v is not None and voltage_v <= 7.2),
+            "battery_low": bool(voltage_v is not None and voltage_v <= 7.35),
+            "battery_warn": bool(voltage_v is not None and 7.35 < voltage_v <= 7.6),
             "battery_age_s": round(now - self._last_battery_ts, 1) if self._last_battery_ts else None,
             "sonar_mm": self._last_sonar_mm,
             "sonar_cm": round(self._last_sonar_mm / 10.0, 1) if self._last_sonar_mm is not None else None,

@@ -140,7 +140,9 @@ class VideoHub:
             "error": self.last_error,
         }
 
-    async def subscribe_frames(self) -> AsyncGenerator[tuple[int, bytes], None]:
+    async def subscribe_frames(
+        self, stop_event: asyncio.Event | None = None
+    ) -> AsyncGenerator[tuple[int, bytes], None]:
         """Yield (frame_seq, jpeg_bytes) for each incoming frame."""
         self.clients += 1
         last_seq = -1
@@ -150,16 +152,20 @@ class VideoHub:
                 last_seq = self.frame_seq
                 yield last_seq, self.latest_frame
 
-            while not self._stop:
+            while not self._stop and not (stop_event and stop_event.is_set()):
                 async with self._frame_cond:
                     try:
                         await asyncio.wait_for(
-                            self._frame_cond.wait_for(lambda: self.frame_seq != last_seq or self._stop),
-                            timeout=5.0,
+                            self._frame_cond.wait_for(
+                                lambda: self.frame_seq != last_seq
+                                or self._stop
+                                or (stop_event is not None and stop_event.is_set())
+                            ),
+                            timeout=1.5,
                         )
                     except asyncio.TimeoutError:
                         continue
-                    if self._stop or self.latest_frame is None:
+                    if self._stop or (stop_event and stop_event.is_set()) or self.latest_frame is None:
                         continue
                     last_seq = self.frame_seq
                     frame = self.latest_frame
@@ -194,9 +200,16 @@ class VideoHub:
             writer: asyncio.StreamWriter | None = None
             try:
                 self.status = "connecting" if self.frame_seq == 0 else "reconnecting"
+                # Resolve host cleanly first so failed mDNS lookups don't leave orphaned futures
+                loop = asyncio.get_running_loop()
+                infos = await asyncio.wait_for(
+                    loop.getaddrinfo(self._host, self._port, family=socket.AF_INET, type=socket.SOCK_STREAM),
+                    timeout=2.5,
+                )
+                target_ip = infos[0][4][0]
                 reader, writer = await asyncio.wait_for(
-                    asyncio.open_connection(self._host, self._port, family=socket.AF_INET),
-                    timeout=3.5,
+                    asyncio.open_connection(target_ip, self._port),
+                    timeout=3.0,
                 )
                 req = (
                     f"GET / HTTP/1.0\r\n"

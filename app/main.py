@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import AsyncGenerator
@@ -210,10 +211,25 @@ async def video_stream() -> StreamingResponse:
 
 @app.websocket("/ws/video")
 async def ws_video(websocket: WebSocket) -> None:
-    """Low-latency binary JPEG WebSocket stream for <canvas> rendering & recording."""
+    """Low-latency binary JPEG WebSocket stream with disconnect detection."""
     await websocket.accept()
+    closed = asyncio.Event()
+
+    async def _watch_disconnect() -> None:
+        try:
+            while True:
+                await websocket.receive()
+        except (WebSocketDisconnect, RuntimeError):
+            closed.set()
+
+    watcher = asyncio.create_task(_watch_disconnect())
     try:
-        async for _seq, frame in video_hub.subscribe_frames():
+        async for _seq, frame in video_hub.subscribe_frames(stop_event=closed):
+            if closed.is_set():
+                break
             await websocket.send_bytes(frame)
     except (WebSocketDisconnect, RuntimeError):
-        return
+        pass
+    finally:
+        closed.set()
+        watcher.cancel()

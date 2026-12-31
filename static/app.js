@@ -4,8 +4,8 @@ const state = {
   servosMeta: {},
   servoAngles: { 1: 0, 3: 88, 4: -60, 5: 50, 6: 0 },
   presets: {},
-  speed: 55,
-  spin: 50,
+  speed: 35,
+  spin: 35,
   driveVector: { vx: 0, vy: 0, omega: 0 },
   joyVector: { vx: 0, vy: 0 },
   padVector: { vx: 0, vy: 0, omega: 0 },
@@ -784,9 +784,10 @@ async function pollStatus() {
       els.batteryValue.textContent = `${data.battery_v.toFixed(2)} V`;
       const pct = data.battery_pct ?? 0;
       els.batteryFill.style.width = `${pct}%`;
-      els.batteryFill.style.background = data.battery_low ? "var(--danger)" : pct < 35 ? "var(--warn)" : "var(--ok)";
+      const isWarn = Boolean(data.battery_warn) || pct < 45;
+      els.batteryFill.style.background = data.battery_low ? "var(--danger)" : isWarn ? "var(--warn)" : "var(--ok)";
       els.batteryPill.classList.toggle("danger", Boolean(data.battery_low));
-      els.batteryPill.classList.toggle("warn", !data.battery_low && pct < 35);
+      els.batteryPill.classList.toggle("warn", !data.battery_low && isWarn);
     }
 
     if (data.sonar_cm != null) {
