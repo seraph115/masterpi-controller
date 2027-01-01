@@ -104,7 +104,10 @@
           <div class="card-header">
             <div class="card-title">
               <h2>全向麦轮底盘控制</h2>
-              <span class="card-meta">360° 平移 + 原地旋转 · 松手即停</span>
+              <div class="mode-switch" role="group" aria-label="驱动模式">
+                <button id="mode4wdBtn" class="mode-btn active" type="button" title="前轴优先分轴错峰软启动，支持 360° 全向横移">4WD 错峰四驱</button>
+                <button id="mode2wdBtn" class="mode-btn" type="button" title="仅驱动前两轮，峰值电流减半，低电量/大阻力更稳">2WD 前驱省电</button>
+              </div>
             </div>
             <span class="kbd-hint">
               <kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> 平移 ·
@@ -153,15 +156,15 @@
           </div>
 
           <div class="drive-sliders">
-            <label class="slider-inline" title="默认 35% 低电流软启动，避免满负载起步触发电池保护">
-              <span>移动速度（软启动）</span>
-              <input id="speedSlider" type="range" min="20" max="85" step="5" value="35" />
-              <strong id="speedValue" class="mono">35%</strong>
+            <label class="slider-inline" title="前轴优先分轴错峰软启动，避开四轮同启过流尖峰">
+              <span>移动速度（错峰软启）</span>
+              <input id="speedSlider" type="range" min="30" max="85" step="5" value="50" />
+              <strong id="speedValue" class="mono">50%</strong>
             </label>
             <label class="slider-inline">
               <span>旋转速率</span>
-              <input id="spinSlider" type="range" min="20" max="80" step="5" value="35" />
-              <strong id="spinValue" class="mono">35%</strong>
+              <input id="spinSlider" type="range" min="30" max="80" step="5" value="45" />
+              <strong id="spinValue" class="mono">45%</strong>
             </label>
           </div>
         </article>
@@ -207,9 +210,9 @@
           <div class="gripper-bar">
             <span class="gripper-label">夹爪快捷</span>
             <div class="gripper-actions">
-              <button class="btn btn-subtle btn-sm" data-gripper="45" type="button">张开</button>
+              <button class="btn btn-subtle btn-sm" data-gripper="25" type="button">张开</button>
               <button class="btn btn-subtle btn-sm" data-gripper="0" type="button">半开</button>
-              <button class="btn btn-subtle btn-sm" data-gripper="-55" type="button">闭合夹紧</button>
+              <button class="btn btn-subtle btn-sm" data-gripper="-35" type="button">闭合夹紧</button>
             </div>
           </div>
 

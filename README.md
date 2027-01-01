@@ -39,7 +39,7 @@
 
 ### 3. Omnidirectional Mecanum Drive & Power Protection
 - **360° Full-Freedom Control**: Touch/mouse virtual joystick, 8-direction + spin tactile pad, and `WASD / Q / E / Space` keyboard driving;
-- **Soft-Start Ramp & Zero-Crossing Dead-Time**: Smoothly ramps 4-motor duties (`Δ12 / 65ms`) and enforces an `80ms` zero-crossing pause on direction reversal, dramatically cutting 4-motor inrush current spikes to protect 2S 18650 cells and the Pi 5 power rail;
+- **Front-First Staggered-Axle Soft Start & 2WD Eco Mode**: Ramps the front axle (`M1+M2`) first (`0–180ms`) before bringing in the rear axle (`M3+M4`), plus an `90ms` zero-crossing pause on reversal and a one-click **`4WD / 2WD Front-Drive Eco`** switch — cutting peak motor inrush spikes dramatically to protect 2S 18650 cells and the Pi 5 power rail;
 - **Layered Safety Guardrails**: Server-side **0.65s Dead-Man Watchdog** (auto-stops if heartbeat drops) + automatic stop on browser tab blur/background + instant `Space` Emergency Stop (E-STOP).
 
 ### 4. 5-DOF Robotic Arm & Live Telemetry
@@ -150,7 +150,7 @@ Open in your browser:
 | `GET /api/video/stats` | Live stream health, FPS, bitrate (`KB/s`), resolution, client count |
 | `POST /api/video/reconnect` | Force upstream `VideoHub` reconnection |
 | `GET /api/status` | Live robot connection, battery voltage, sonar distance, duties & video stats |
-| `POST /api/drive` | Omnidirectional chassis control `{vx, vy, omega, speed}` (soft-start ramped) |
+| `POST /api/drive` | Omnidirectional chassis control `{vx, vy, omega, speed, drive_mode}` (`4wd` staggered / `2wd` eco) |
 | `POST /api/stop` | Immediate stop for all 4 Mecanum motors |
 | `POST /api/arm/servos` | Set target angles `{servos: {1: 0, ...}, duration_ms: 450}` |
 | `POST /api/arm/preset` | Trigger a calibrated pose `{preset: "home" \| "forward" \| "pick" \| "tuck"}` |

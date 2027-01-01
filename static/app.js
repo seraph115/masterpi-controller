@@ -4,8 +4,9 @@ const state = {
   servosMeta: {},
   servoAngles: { 1: 0, 3: 88, 4: -60, 5: 50, 6: 0 },
   presets: {},
-  speed: 35,
-  spin: 35,
+  speed: 50,
+  spin: 45,
+  driveMode: "4wd",
   driveVector: { vx: 0, vy: 0, omega: 0 },
   joyVector: { vx: 0, vy: 0 },
   padVector: { vx: 0, vy: 0, omega: 0 },
@@ -72,6 +73,8 @@ const els = {
   speedValue: document.getElementById("speedValue"),
   spinSlider: document.getElementById("spinSlider"),
   spinValue: document.getElementById("spinValue"),
+  mode4wdBtn: document.getElementById("mode4wdBtn"),
+  mode2wdBtn: document.getElementById("mode2wdBtn"),
   durationInput: document.getElementById("durationInput"),
   presetGrid: document.getElementById("presetGrid"),
   servoList: document.getElementById("servoList"),
@@ -172,6 +175,7 @@ async function sendDriveTick(force = false) {
       vy: vec.vy,
       omega: vec.omega,
       speed: state.speed,
+      drive_mode: state.driveMode,
     });
     updateVectorHud(vec, res.duties);
   } catch (err) {
@@ -351,6 +355,20 @@ els.spinSlider.addEventListener("input", () => {
   state.spin = Number(els.spinSlider.value);
   els.spinValue.textContent = `${state.spin}%`;
 });
+
+function setDriveMode(mode) {
+  state.driveMode = mode;
+  els.mode4wdBtn.classList.toggle("active", mode === "4wd");
+  els.mode2wdBtn.classList.toggle("active", mode === "2wd");
+  addLog(
+    mode === "2wd"
+      ? "已切换为 2WD 前驱省电模式（仅前轮驱动，电流减半）"
+      : "已切换为 4WD 分轴错峰四驱模式（360° 全向麦轮）",
+    "ok",
+  );
+}
+els.mode4wdBtn.addEventListener("click", () => setDriveMode("4wd"));
+els.mode2wdBtn.addEventListener("click", () => setDriveMode("2wd"));
 
 /* ==================== 5-DOF Robotic Arm ==================== */
 

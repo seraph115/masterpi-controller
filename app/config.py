@@ -35,7 +35,7 @@ ARM_PRESETS: dict[str, dict[str, object]] = {
         "label": "低位准备",
         "description": "低位前探姿态 (0, 16, 2)",
         "duration_ms": 1100,
-        "servos": {1: 40, 3: 70, 4: -16, 5: -73, 6: 0},
+        "servos": {1: 25, 3: 70, 4: -16, 5: -73, 6: 0},
     },
     "tuck": {
         "label": "收纳待机",
@@ -45,10 +45,12 @@ ARM_PRESETS: dict[str, dict[str, object]] = {
     },
 }
 
+# Safe joint angle bounds verified against /home/pi/MasterPi/action_groups/*.d6a & hardware_test.py
+# Prevents mechanical hard-stop stalling (which draws 1-1.5A+ continuous current and trips Pi 5 power)
 SERVO_META: dict[int, dict[str, object]] = {
-    1: {"name": "夹爪开合", "en": "Gripper", "min": -75, "max": 75, "default": 0},
-    3: {"name": "腕部俯仰", "en": "Wrist Pitch", "min": -90, "max": 90, "default": 88},
-    4: {"name": "肘部关节", "en": "Elbow", "min": -90, "max": 90, "default": -60},
-    5: {"name": "大臂肩部", "en": "Shoulder", "min": -90, "max": 90, "default": 50},
-    6: {"name": "云台底座", "en": "Base Yaw", "min": -90, "max": 90, "default": 0},
+    1: {"name": "夹爪开合", "en": "Gripper", "min": -45, "max": 27, "default": 0},
+    3: {"name": "腕部俯仰", "en": "Wrist Pitch", "min": 0, "max": 90, "default": 88},
+    4: {"name": "肘部关节", "en": "Elbow", "min": -90, "max": 0, "default": -60},
+    5: {"name": "大臂肩部", "en": "Shoulder", "min": -78, "max": 75, "default": 50},
+    6: {"name": "云台底座", "en": "Base Yaw", "min": -90, "max": 85, "default": 0},
 }

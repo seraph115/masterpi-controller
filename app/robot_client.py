@@ -28,6 +28,8 @@ class MasterPiClient:
         self._last_drive_ts = 0.0
         self._current_duties: list[int] = [0, 0, 0, 0]
         self._target_duties: list[int] = [0, 0, 0, 0]
+        self._stagger_stage: int = 0
+        self._stagger_ts: float = 0.0
         self._drive_lock = asyncio.Lock()
         self._last_drive_cmd = {"vx": 0.0, "vy": 0.0, "omega": 0.0, "duties": [0, 0, 0, 0]}
         self._watchdog_task: asyncio.Task[None] | None = None
@@ -109,7 +111,12 @@ class MasterPiClient:
             raise
 
     def compute_mecanum_duties(
-        self, vx: float, vy: float, omega: float, speed_scale: float = 60.0
+        self,
+        vx: float,
+        vy: float,
+        omega: float,
+        speed_scale: float = 50.0,
+        drive_mode: str = "4wd",
     ) -> list[int]:
         """
         Compute 4-wheel motor duties matching /home/pi/MasterPi/.../common/mecanum.py:
@@ -122,18 +129,22 @@ class MasterPiClient:
             vy: forward (+1.0) / backward (-1.0)
             omega: counter-clockwise (+1.0) / clockwise (-1.0)
             speed_scale: 0..100 max duty magnitude
+            drive_mode: "4wd" (full omnidirectional mecanum) or "2wd" (front-axle eco mode)
         """
         vx = max(-1.0, min(1.0, float(vx)))
         vy = max(-1.0, min(1.0, float(vy)))
         omega = max(-1.0, min(1.0, float(omega)))
         cap = max(0.0, min(float(self.settings.max_motor_duty), float(speed_scale)))
 
-        # Raw mecanum mixing (CCW positive => left wheels backward, right wheels forward)
-        # Matches mecanum.py where vp = -angular_rate * (a+b):
-        #   v1 = vy + vx - vp = vy + vx + rot
-        #   v2 = vy - vx + vp = vy - vx - rot
-        # Note: in mecanum.py, positive angular_rate makes v1,v3 positive and v2,v4 negative (CW).
-        # Here omega > 0 means turn LEFT (CCW): left wheels (1,3) reverse, right wheels (2,4) forward.
+        if drive_mode == "2wd":
+            # Front-wheel-drive eco mode: halves peak motor current on low battery / high friction
+            steer = omega - vx * 0.7
+            raw_front = [vy - steer, vy + steer]
+            peak = max(1.0, max(abs(x) for x in raw_front))
+            s1 = int(round((raw_front[0] / peak) * cap))
+            s2 = int(round((raw_front[1] / peak) * cap))
+            return [-s1, s2, 0, 0]
+
         raw = [
             vy + vx - omega,  # M1 front-left
             vy - vx + omega,  # M2 front-right
@@ -154,9 +165,14 @@ class MasterPiClient:
         return res
 
     async def drive(
-        self, vx: float, vy: float, omega: float, speed_scale: float = 35.0
+        self,
+        vx: float,
+        vy: float,
+        omega: float,
+        speed_scale: float = 50.0,
+        drive_mode: str = "4wd",
     ) -> dict[str, Any]:
-        target = self.compute_mecanum_duties(vx, vy, omega, speed_scale)
+        target = self.compute_mecanum_duties(vx, vy, omega, speed_scale, drive_mode=drive_mode)
         moving = any(d != 0 for d in target)
         self._last_drive_ts = time.monotonic()
         self._target_duties = target
@@ -166,30 +182,38 @@ class MasterPiClient:
             "vy": round(vy, 3),
             "omega": round(omega, 3),
             "duties": list(self._current_duties),
+            "drive_mode": drive_mode,
         }
 
-        # Immediate stop if target is zero; otherwise let _ramp_loop step smoothly
         if not moving:
+            self._stagger_stage = 0
             if any(d != 0 for d in self._current_duties):
                 async with self._drive_lock:
                     await self._send_motor_duties([0, 0, 0, 0])
             return {"ok": True, "duties": [0, 0, 0, 0], "target_duties": target, "moving": False}
 
-        # If starting from standstill, kick the first gentle step immediately for snappy response
+        # From standstill: kick FRONT axle (M1, M2) first at ~55% to break static friction
+        # while keeping rear axle at 0, avoiding 4-motor simultaneous inrush current spike.
         if self._current_duties == [0, 0, 0, 0]:
-            first_step = self._compute_next_ramp_step(self._current_duties, target)
+            self._stagger_stage = 1
+            self._stagger_ts = time.monotonic()
+            front_kick = [int(round(target[0] * 0.55)), int(round(target[1] * 0.55)), 0, 0]
             async with self._drive_lock:
-                await self._send_motor_duties(first_step)
+                await self._send_motor_duties(front_kick)
+        elif not self._connected:
+            raise RuntimeError(self._last_error or "MasterPi is offline")
 
         return {
             "ok": True,
             "duties": list(self._current_duties),
             "target_duties": target,
             "moving": True,
+            "drive_mode": drive_mode,
         }
 
     async def stop_motors(self) -> dict[str, Any]:
         self._is_moving = False
+        self._stagger_stage = 0
         self._target_duties = [0, 0, 0, 0]
         self._last_drive_cmd = {"vx": 0.0, "vy": 0.0, "omega": 0.0, "duties": [0, 0, 0, 0]}
         async with self._drive_lock:
@@ -197,10 +221,9 @@ class MasterPiClient:
         return {"ok": True, "duties": [0, 0, 0, 0], "moving": False, "rpc": res}
 
     @staticmethod
-    def _compute_next_ramp_step(current: list[int], target: list[int], max_step: int = 12) -> list[int]:
+    def _compute_next_ramp_step(current: list[int], target: list[int], max_step: int = 15) -> list[int]:
         """
-        Soft-start ramp step to limit 4-motor inrush current and avoid 18650 BMS cutoff.
-        If any wheel reverses sign, clamp that wheel to 0 first (dead-time zero-crossing).
+        Smooth ramp step with zero-crossing protection on reversal.
         """
         next_duties: list[int] = []
         for cur, tgt in zip(current, target):
@@ -213,24 +236,75 @@ class MasterPiClient:
         return next_duties
 
     async def _ramp_loop(self) -> None:
-        """Smoothly ramp motor duties toward _target_duties without spamming UART when steady."""
+        """
+        Front-first staggered-axle soft-start controller:
+          Stage 1 (0ms):    Front axle M1+M2 at 55%, Rear M3+M4 = 0
+          Stage 2 (70ms):   Front axle M1+M2 at 100%, Rear M3+M4 = 0 (car starts rolling, back-EMF rises)
+          Stage 3 (180ms):  Front axle M1+M2 at 100%, Rear M3+M4 at 55%
+          Stage 4 (250ms):  All 4 wheels at 100% target (smooth steady-state)
+        """
         while True:
-            await asyncio.sleep(0.065)
-            if self._current_duties == self._target_duties:
+            await asyncio.sleep(0.035)
+            tgt = self._target_duties
+            cur = self._current_duties
+            if cur == tgt and self._stagger_stage in (0, 4):
                 continue
-            step = self._compute_next_ramp_step(self._current_duties, self._target_duties, max_step=12)
-            # Detect zero-crossing reversal pause to avoid double back-EMF current spike
+
+            # Detect reversal on any active wheel -> zero-crossing pause & re-stagger
             reversing = any(
-                cur != 0 and tgt != 0 and (cur > 0) != (tgt > 0)
-                for cur, tgt in zip(self._current_duties, self._target_duties)
+                c != 0 and t != 0 and (c > 0) != (t > 0) for c, t in zip(cur, tgt)
             )
+            if reversing:
+                try:
+                    async with self._drive_lock:
+                        await self._send_motor_duties([0, 0, 0, 0])
+                    self._stagger_stage = 0
+                    await asyncio.sleep(0.09)
+                    if any(d != 0 for d in self._target_duties):
+                        self._stagger_stage = 1
+                        self._stagger_ts = time.monotonic()
+                        t_now = self._target_duties
+                        front_kick = [int(round(t_now[0] * 0.55)), int(round(t_now[1] * 0.55)), 0, 0]
+                        async with self._drive_lock:
+                            await self._send_motor_duties(front_kick)
+                except Exception:
+                    self._is_moving = False
+                    self._stagger_stage = 0
+                    self._target_duties = [0, 0, 0, 0]
+                    self._current_duties = [0, 0, 0, 0]
+                continue
+
+            elapsed = time.monotonic() - self._stagger_ts
+            desired = list(tgt)
+            if self._stagger_stage == 1:
+                if elapsed >= 0.07:
+                    self._stagger_stage = 2
+                    desired = [tgt[0], tgt[1], 0, 0]
+                else:
+                    continue
+            elif self._stagger_stage == 2:
+                if elapsed >= 0.18:
+                    self._stagger_stage = 3
+                    desired = [tgt[0], tgt[1], int(round(tgt[2] * 0.55)), int(round(tgt[3] * 0.55))]
+                else:
+                    continue
+            elif self._stagger_stage == 3:
+                if elapsed >= 0.25:
+                    self._stagger_stage = 4
+                    desired = list(tgt)
+                else:
+                    continue
+            else:
+                desired = self._compute_next_ramp_step(cur, tgt, max_step=15)
+
+            if desired == cur:
+                continue
             try:
                 async with self._drive_lock:
-                    await self._send_motor_duties(step)
-                if reversing:
-                    await asyncio.sleep(0.08)
+                    await self._send_motor_duties(desired)
             except Exception:
                 self._is_moving = False
+                self._stagger_stage = 0
                 self._target_duties = [0, 0, 0, 0]
                 self._current_duties = [0, 0, 0, 0]
 

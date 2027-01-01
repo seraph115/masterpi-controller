@@ -46,7 +46,8 @@ class DriveRequest(BaseModel):
     vx: float = Field(0.0, ge=-1.0, le=1.0, description="Right(+1) / Left(-1)")
     vy: float = Field(0.0, ge=-1.0, le=1.0, description="Forward(+1) / Backward(-1)")
     omega: float = Field(0.0, ge=-1.0, le=1.0, description="CCW(+1) / CW(-1)")
-    speed: float = Field(55.0, ge=0.0, le=100.0, description="Max duty scale 0..100")
+    speed: float = Field(50.0, ge=0.0, le=100.0, description="Max duty scale 0..100")
+    drive_mode: str = Field("4wd", pattern="^(4wd|2wd)$", description="4wd staggered mecanum or 2wd front-axle eco")
 
 
 class ServosRequest(BaseModel):
@@ -104,7 +105,7 @@ async def get_status() -> dict:
 @app.post("/api/drive")
 async def drive(req: DriveRequest) -> dict:
     try:
-        return await robot.drive(req.vx, req.vy, req.omega, req.speed)
+        return await robot.drive(req.vx, req.vy, req.omega, req.speed, drive_mode=req.drive_mode)
     except Exception as exc:
         raise HTTPException(status_code=502, detail=f"MasterPi drive failed: {exc}") from exc
 

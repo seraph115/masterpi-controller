@@ -39,7 +39,7 @@
 
 ### 3. 全向麦轮控制 & 硬件级供电保护
 - **360° 全向操控**：支持触屏/鼠标虚拟摇杆、8 向 + 原地旋转按键板，以及 `WASD / QE / Space` 键盘驾驶；
-- **底盘斜坡软启动（Soft-Start Ramp）**：电机占空比按步进平滑爬坡（`Δ12 / 65ms`），方向反转时强制经过 `0` 停顿 `80ms` 死区，显著削减 4 轮直流电机同时起步的浪涌电流，保护 2S 18650 电池与树莓派 5 供电轨；
+- **前轴优先·分轴错峰软启动 & 2WD 省电切换**：从静止起步时先启动前轴（`M1+M2`，`0–180ms`）建立反电动势后再切入后轴（`M3+M4`），换向强制经过 `0` 停顿 `90ms` 死区，并提供 **`4WD 错峰四驱 / 2WD 前驱省电`** 一键切换，大幅削减起步峰值电流，保护 2S 18650 电池与树莓派 5 供电轨；
 - **多重防失控护栏**：服务端 **0.65s 死人开关看门狗（Dead-Man Watchdog）**（心跳超时自动停车）+ 前端窗口失焦/切后台自动急停 + 空格键 `Space` 一键急停。
 
 ### 4. 5 自由度机械臂 & 遥测氛围灯
@@ -150,7 +150,7 @@ uv run uvicorn app.main:app --host 0.0.0.0 --port 8000
 | `GET /api/video/stats` | 获取图传状态、实时 FPS、码率、分辨率与在线客户端数 |
 | `POST /api/video/reconnect` | 手动触发 `VideoHub` 重连上游图传 |
 | `GET /api/status` | 获取小车在线状态、电池电压、超声波距离、电机状态与图传指标 |
-| `POST /api/drive` | 全向底盘速度控制 `{vx, vy, omega, speed}`（自动走软启动斜坡） |
+| `POST /api/drive` | 全向底盘速度控制 `{vx, vy, omega, speed, drive_mode}`（支持 `4wd` 错峰 / `2wd` 前驱省电） |
 | `POST /api/stop` | 紧急停止全部 4 路电机 |
 | `POST /api/arm/servos` | 控制指定舵机角度 `{servos: {1: 0, ...}, duration_ms: 450}` |
 | `POST /api/arm/preset` | 执行标定预设姿态 `{preset: "home" \| "forward" \| "pick" \| "tuck"}` |
