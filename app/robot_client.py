@@ -30,6 +30,7 @@ class MasterPiClient:
         self._target_duties: list[int] = [0, 0, 0, 0]
         self._stagger_stage: int = 0
         self._stagger_ts: float = 0.0
+        self._use_stagger: bool = True
         self._drive_lock = asyncio.Lock()
         self._last_drive_cmd = {"vx": 0.0, "vy": 0.0, "omega": 0.0, "duties": [0, 0, 0, 0]}
         self._watchdog_task: asyncio.Task[None] | None = None
@@ -192,14 +193,26 @@ class MasterPiClient:
                     await self._send_motor_duties([0, 0, 0, 0])
             return {"ok": True, "duties": [0, 0, 0, 0], "target_duties": target, "moving": False}
 
-        # From standstill: kick FRONT axle (M1, M2) first at ~55% to break static friction
-        # while keeping rear axle at 0, avoiding 4-motor simultaneous inrush current spike.
+        # Straight 4WD (W/S): front-first staggered start avoids 4-motor simultaneous inrush.
+        # Spin (Q/E) or Strafe (A/D): synchronized 4-wheel gentle ramp avoids fighting a locked rear axle.
+        use_stagger = (
+            drive_mode == "4wd"
+            and abs(vx) < 0.05
+            and abs(omega) < 0.05
+            and abs(vy) >= 0.05
+        )
+        self._use_stagger = use_stagger
+
         if self._current_duties == [0, 0, 0, 0]:
-            self._stagger_stage = 1
             self._stagger_ts = time.monotonic()
-            front_kick = [int(round(target[0] * 0.55)), int(round(target[1] * 0.55)), 0, 0]
+            if use_stagger:
+                self._stagger_stage = 1
+                initial_kick = [int(round(target[0] * 0.55)), int(round(target[1] * 0.55)), 0, 0]
+            else:
+                self._stagger_stage = 4
+                initial_kick = [int(round(d * 0.40)) for d in target]
             async with self._drive_lock:
-                await self._send_motor_duties(front_kick)
+                await self._send_motor_duties(initial_kick)
         elif not self._connected:
             raise RuntimeError(self._last_error or "MasterPi is offline")
 
@@ -261,12 +274,16 @@ class MasterPiClient:
                     self._stagger_stage = 0
                     await asyncio.sleep(0.09)
                     if any(d != 0 for d in self._target_duties):
-                        self._stagger_stage = 1
                         self._stagger_ts = time.monotonic()
                         t_now = self._target_duties
-                        front_kick = [int(round(t_now[0] * 0.55)), int(round(t_now[1] * 0.55)), 0, 0]
+                        if self._use_stagger:
+                            self._stagger_stage = 1
+                            kick = [int(round(t_now[0] * 0.55)), int(round(t_now[1] * 0.55)), 0, 0]
+                        else:
+                            self._stagger_stage = 4
+                            kick = [int(round(d * 0.40)) for d in t_now]
                         async with self._drive_lock:
-                            await self._send_motor_duties(front_kick)
+                            await self._send_motor_duties(kick)
                 except Exception:
                     self._is_moving = False
                     self._stagger_stage = 0
@@ -295,7 +312,7 @@ class MasterPiClient:
                 else:
                     continue
             else:
-                desired = self._compute_next_ramp_step(cur, tgt, max_step=15)
+                desired = self._compute_next_ramp_step(cur, tgt, max_step=10)
 
             if desired == cur:
                 continue
